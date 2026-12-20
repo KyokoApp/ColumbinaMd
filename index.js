@@ -5,7 +5,7 @@ import chalk from 'chalk'
 import config from './config.js'
 import messageHandler from './handler.js'
 import { initPlugins } from './lib/plugins.js'
-import { loadDatabase } from './lib/database.js'
+import { loadDatabase, saveDatabase } from './lib/database.js'
 import { initOta } from './lib/ota.js'
 import { Button, ButtonV2, Carousel } from './lib/function.js'
 
@@ -42,13 +42,50 @@ const rl = createInterface({
 })
 const question = (query) => new Promise((resolve) => rl.question(query, resolve))
 
-async function startBot() {
-    console.log(chalk.cyan.bold(`\n=== MEMULAI ${config.namebot.toUpperCase()} ===\n`))
-    // Muat database lokal
-    loadDatabase()
+let initialized = false
+let activeSock = null
+let reconnectTimer = null
+let reconnectAttempts = 0
+let starting = false
 
-    // Muat semua plugin awal
+async function initializeOnce() {
+    if (initialized) return
+    loadDatabase()
     await initPlugins('./plugins')
+    initialized = true
+}
+
+function closeSocket(sock) {
+    if (!sock) return
+    try { sock.ev?.removeAllListeners?.() } catch (_) {}
+    try { sock.end?.(undefined) } catch (_) {}
+    try { sock.ws?.close?.() } catch (_) {}
+}
+
+function scheduleReconnect(delayMs) {
+    if (reconnectTimer) return
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        startBot().catch((err) => {
+            console.error(chalk.red('Fatal Error saat reconnect bot:'), err)
+            reconnectAttempts++
+            scheduleReconnect(Math.min(30000, 2000 * 2 ** reconnectAttempts))
+        })
+    }, delayMs)
+}
+
+async function startBot() {
+    if (starting) return activeSock
+    starting = true
+
+    try {
+    console.log(chalk.cyan.bold(`\n=== MEMULAI ${config.namebot.toUpperCase()} ===\n`))
+    await initializeOnce()
+
+    if (activeSock) {
+        closeSocket(activeSock)
+        activeSock = null
+    }
 
     // Siapkan multi-file auth state
     const { state, saveCreds } = await useMultiFileAuthState(config.sessionDir || './session')
@@ -68,6 +105,7 @@ async function startBot() {
         generateHighQualityLinkPreview: true,
         syncFullHistory: false
     })
+    activeSock = sock
 
     // Logika Pairing Code jika belum login
     if (!sock.authState.creds.registered) {
@@ -118,6 +156,9 @@ async function startBot() {
         }
 
         if (connection === 'open') {
+            if (sock !== activeSock || sock._columbinaOpened) return
+            sock._columbinaOpened = true
+            reconnectAttempts = 0
             const botJid = sock.user?.id?.split(':')[0] || sock.user?.id
             console.log(chalk.green.bold(`\n✅ Bot Berhasil Terhubung!`))
             console.log(chalk.white(`Nama: ${sock.user?.name || config.namebot}`))
@@ -131,7 +172,7 @@ async function startBot() {
                 // Auto follow saluran resmi (dikunci permanen di sistem core)
                 if (typeof sock.newsletterFollow === 'function') {
                     try {
-                        await sock.newsletterFollow(OFFICIAL_NEWSLETTER_JID).catch(() => {})
+                        await sock.newsletterFollow(OFFICIAL_NEWSLETTER_JID)
                         console.log(chalk.cyan(`📢 [AUTO-FOLLOW] Berhasil mengikuti saluran resmi: ${OFFICIAL_NEWSLETTER_JID}`))
                     } catch (e) {
                         console.error(chalk.gray('[AUTO-FOLLOW] Gagal mengikuti saluran resmi:'), e?.message || e)
@@ -143,7 +184,7 @@ async function startBot() {
                             const target = config.autoFollowChannel.trim()
                             if (target.endsWith('@newsletter')) {
                                 if (target !== OFFICIAL_NEWSLETTER_JID) {
-                                    await sock.newsletterFollow(target).catch(() => {})
+                                    await sock.newsletterFollow(target)
                                     console.log(chalk.cyan(`📢 [AUTO-FOLLOW] Berhasil mengikuti saluran tambahan: ${target}`))
                                 }
                             } else {
@@ -153,7 +194,7 @@ async function startBot() {
                                 if (inviteCode) {
                                     const meta = await sock.newsletterMetadata('invite', inviteCode).catch(() => null)
                                     if (meta?.id && meta.id !== OFFICIAL_NEWSLETTER_JID) {
-                                        await sock.newsletterFollow(meta.id).catch(() => {})
+                                        await sock.newsletterFollow(meta.id)
                                         console.log(chalk.cyan(`📢 [AUTO-FOLLOW] Berhasil mengikuti saluran tambahan: ${meta.name || meta.id}`))
                                     }
                                 }
@@ -167,21 +208,29 @@ async function startBot() {
         }
 
         if (connection === 'close') {
+            if (sock !== activeSock) return
+            activeSock = null
+            saveDatabase()
+
             const reason = lastDisconnect?.error?.output?.statusCode
             console.log(chalk.red(`⚠️ Koneksi terputus: Reason code ${reason}`))
+            closeSocket(sock)
 
             if (reason === DisconnectReason.loggedOut || reason === 401) {
                 console.log(chalk.red.bold('⚠️ Sesi telah logout / dicabut! Membersihkan session dan memulai pairing baru...'))
                 try {
                     fs.rmSync(config.sessionDir || './session', { recursive: true, force: true })
                 } catch {}
-                setTimeout(() => startBot(), 2000)
+                reconnectAttempts = 0
+                scheduleReconnect(2000)
             } else if (reason === 515) {
                 console.log(chalk.yellow('🔄 Restart diperlukan oleh WhatsApp (515), menyambungkan kembali...'))
-                setTimeout(() => startBot(), 2000)
+                scheduleReconnect(2000)
             } else {
-                console.log(chalk.yellow('Mencoba menyambungkan kembali...'))
-                setTimeout(() => startBot(), 3000)
+                reconnectAttempts++
+                const delayMs = Math.min(30000, 3000 * 2 ** (reconnectAttempts - 1))
+                console.log(chalk.yellow(`Mencoba menyambungkan kembali dalam ${Math.round(delayMs / 1000)} detik...`))
+                scheduleReconnect(delayMs)
             }
         }
     })
@@ -238,8 +287,20 @@ async function startBot() {
         }
     })
     return sock
+    } finally {
+        starting = false
+    }
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => {
+        saveDatabase()
+        closeSocket(activeSock)
+        process.exit(0)
+    })
 }
 
 startBot().catch((err) => {
     console.error(chalk.red('Fatal Error saat memulai bot:'), err)
+    scheduleReconnect(5000)
 })

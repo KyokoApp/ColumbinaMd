@@ -7,3 +7,7 @@ yarn-error.log*
 .DS_Store
 *.zip
 tmp/
+database.json
+database.json.bak
+database.json.tmp-*
+database.corrupt-*.json

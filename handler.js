@@ -8,7 +8,7 @@ import { smsg, decodeJid } from './lib/simple.js'
 export default async function messageHandler(conn, chatUpdate) {
     if (!chatUpdate.messages || chatUpdate.messages.length === 0) return
 
-    for (let rawMsg of chatUpdate.messages) {
+    messageLoop: for (let rawMsg of chatUpdate.messages) {
         if (!rawMsg.message) continue
         if (rawMsg.key?.remoteJid === 'status@broadcast') continue
 
@@ -153,7 +153,7 @@ export default async function messageHandler(conn, chatUpdate) {
                         groupMetadata,
                         participants
                     })
-                    if (stop) return
+                    if (stop) continue messageLoop
                 } catch (e) {
                     console.error(`[HOOK BEFORE ERROR] ${name}:`, e)
                 }
@@ -164,7 +164,9 @@ export default async function messageHandler(conn, chatUpdate) {
         let usedPrefix = ''
         const prefixPattern = config.prefix
         if (prefixPattern instanceof RegExp) {
+            prefixPattern.lastIndex = 0
             const match = prefixPattern.exec(m.text)
+            prefixPattern.lastIndex = 0
             if (match) usedPrefix = match[0]
         } else if (Array.isArray(prefixPattern)) {
             for (const p of prefixPattern) {
@@ -220,10 +222,16 @@ export default async function messageHandler(conn, chatUpdate) {
                 // Plugin butuh prefix kecuali explicitly allowNoPrefix
                 if (!usedPrefix && !plugin.noPrefix) continue
 
+                const testCommand = (rule) => {
+                    rule.lastIndex = 0
+                    const accepted = rule.test(command)
+                    rule.lastIndex = 0
+                    return accepted
+                }
                 if (cmdRule instanceof RegExp) {
-                    isAccepted = cmdRule.test(command)
+                    isAccepted = testCommand(cmdRule)
                 } else if (Array.isArray(cmdRule)) {
-                    isAccepted = cmdRule.some(c => (c instanceof RegExp ? c.test(command) : c.toLowerCase() === command))
+                    isAccepted = cmdRule.some(c => (c instanceof RegExp ? testCommand(c) : c.toLowerCase() === command))
                 } else if (typeof cmdRule === 'string') {
                     isAccepted = cmdRule.toLowerCase() === command
                 }
@@ -244,7 +252,7 @@ export default async function messageHandler(conn, chatUpdate) {
                 await m.reply('❌ Perintah ini hanya bisa digunakan di private chat.')
                 continue
             }
-            if (plugin.admin && !isAdmin) {
+            if (plugin.admin && !isAdmin && !isOwner) {
                 await m.reply('❌ Perintah ini hanya bisa digunakan oleh Admin grup.')
                 continue
             }

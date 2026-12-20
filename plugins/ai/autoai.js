@@ -1,6 +1,10 @@
+import config from '../../config.js'
 import { askPollinations, askRewind } from '../../lib/aiHelper.js'
 
-let handler = async (m, { conn, text, args, usedPrefix, command }) => {
+const autoAiCooldowns = new Map()
+const AUTO_AI_COOLDOWN_MS = 5000
+
+let handler = async (m, { conn, text, args, usedPrefix, command, isAdmin, isOwner }) => {
     if (!global.db?.data?.chats) global.db.data.chats = {}
     if (!global.db.data.chats[m.chat]) {
         global.db.data.chats[m.chat] = {
@@ -10,6 +14,13 @@ let handler = async (m, { conn, text, args, usedPrefix, command }) => {
 
     const chatSettings = global.db.data.chats[m.chat]
     const opt = (args[0] || '').toLowerCase()
+    const isToggle = ['on', 'enable', '1', 'off', 'disable', '0'].includes(opt)
+
+    if (isToggle && ((m.isGroup && !isAdmin && !isOwner) || (!m.isGroup && !isOwner))) {
+        return m.reply(m.isGroup
+            ? '❌ Hanya Admin grup atau Owner bot yang dapat mengubah pengaturan Auto AI.'
+            : '❌ Hanya Owner bot yang dapat mengubah pengaturan Auto AI di private chat.')
+    }
 
     if (opt === 'on' || opt === 'enable' || opt === '1') {
         if (chatSettings.autoai) {
@@ -55,8 +66,23 @@ handler.before = async (m, { conn }) => {
     if (!m.quoted || !m.quoted.fromMe) return false
 
     // Abaikan jika pesan yang diketik adalah perintah/prefix
-    const prefix = typeof config.prefix === 'string' ? config.prefix : '.'
-    if (m.text.startsWith(prefix) || m.text.startsWith('!') || m.text.startsWith('#')) return false
+    const prefix = config.prefix
+    let hasPrefix = false
+    if (prefix instanceof RegExp) {
+        prefix.lastIndex = 0
+        hasPrefix = prefix.test(m.text)
+        prefix.lastIndex = 0
+    } else if (Array.isArray(prefix)) {
+        hasPrefix = prefix.some(p => typeof p === 'string' && p && m.text.startsWith(p))
+    } else if (typeof prefix === 'string' && prefix) {
+        hasPrefix = m.text.startsWith(prefix)
+    }
+    if (hasPrefix) return false
+
+    const cooldownKey = `${m.chat}:${m.sender || ''}`
+    const now = Date.now()
+    if (now - (autoAiCooldowns.get(cooldownKey) || 0) < AUTO_AI_COOLDOWN_MS) return false
+    autoAiCooldowns.set(cooldownKey, now)
 
     // Tampilkan reaksi proses
     if (typeof m.react === 'function') await m.react('💬').catch(() => {})
