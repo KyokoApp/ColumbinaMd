@@ -108,7 +108,16 @@ let handler = async (m, { conn, text, args, usedPrefix, command }) => {
                     resText += `*Berkas Dihapus (${res.deleted.length}):*\n`
                     resText += res.deleted.map(f => `• \`${f}\``).join('\n') + '\n\n'
                 }
-                resText += `_Semua plugin telah dimuat ulang secara live (hot-reload) tanpa restart._`
+                if (res.backupDir) resText += `• *Backup:* \`${res.backupDir}\`\n\n`
+                if (res.dependenciesNeedInstall) {
+                    resText += `⚠️ *package.json berubah.* Jalankan \`npm install\` di server, lalu restart bot.\n`
+                }
+                if (res.needsRestart) {
+                    resText += `⚠️ *File inti berubah.* Restart bot agar seluruh perubahan aktif.\n`
+                }
+                if (!res.dependenciesNeedInstall && !res.needsRestart) {
+                    resText += `_Plugin telah dimuat ulang secara live (hot-reload)._\n`
+                }
 
                 return m.reply(resText)
             } catch (err) {
@@ -135,7 +144,7 @@ let handler = async (m, { conn, text, args, usedPrefix, command }) => {
             const senderId = m.sender
 
             // Tahap 1: Pengguna pertama kali mengetik .update new
-            if (subArg !== 'confirm' && subArg !== 'ya') {
+            if (!['confirm', 'ya', 'execute', 'cancel', 'batal'].includes(subArg)) {
                 pendingFullUpdates.set(senderId, {
                     step: 1,
                     time: Date.now()
@@ -159,9 +168,9 @@ let handler = async (m, { conn, text, args, usedPrefix, command }) => {
             }
 
             // Tahap 2: Pengguna mengonfirmasi tahap 1
-            if (subArg === 'confirm') {
+            if (subArg === 'confirm' || subArg === 'ya') {
                 const state = pendingFullUpdates.get(senderId)
-                if (!state || Date.now() - state.time > 120000) {
+                if (!state || state.step !== 1 || Date.now() - state.time > 120000) {
                     pendingFullUpdates.delete(senderId)
                     return m.reply(`⏱️ Sesi konfirmasi telah kadaluarsa. Silakan ketik \`${usedPrefix}update new\` kembali.`)
                 }
@@ -206,8 +215,14 @@ let handler = async (m, { conn, text, args, usedPrefix, command }) => {
                     report += `• *Nomor Owner Terlindungi:* ${result.preserved.owners.length ? result.preserved.owners.join(', ') : 'Default'}\n`
                     report += `• *Nomor Bot Terlindungi:* ${result.preserved.pairingNumber || 'Sesuai Sesi'}\n`
                     report += `• *Custom Pairing Code:* ${result.preserved.customPairingCode || 'Tidak Diubah'}\n`
-                    report += `• *Status Fitur:* Semua plugin dan pustaka telah diperbarui & dimuat ulang secara live.\n\n`
-                    report += `_Basebot Anda sekarang 100% mutakhir dengan repositori resmi GitHub KyokoApp/ColumbinaMd!_`
+                    if (result.backupDir) report += `• *Backup:* \`${result.backupDir}\`\n`
+                    if (result.dependenciesNeedInstall) {
+                        report += `⚠️ *package.json berubah.* Jalankan \`npm install\` di server, lalu restart bot.\n`
+                    }
+                    if (result.needsRestart) {
+                        report += `⚠️ *File inti berubah.* Restart bot agar seluruh perubahan aktif.\n`
+                    }
+                    report += `\n_Basebot Anda sekarang mutakhir dengan repositori resmi GitHub KyokoApp/ColumbinaMd._`
                     return m.reply(report)
                 } catch (err) {
                     console.error('[UPDATE NEW ERROR]', err)
